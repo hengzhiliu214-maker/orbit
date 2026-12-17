@@ -3,6 +3,7 @@ import { AgentSession, type AgentModelStateBridge } from "./agent-session.ts";
 import type { AgentRuntime } from "./agent-runtime.ts";
 import { DEFAULT_AGENT_RUNTIMES } from "./acp-runner-registry.ts";
 import { EventBus } from "./event-bus.ts";
+import type { BrainEventLog } from "./brain-event-log.ts";
 import type { SessionStore } from "./session-store.ts";
 
 export class AgentRegistry {
@@ -17,6 +18,7 @@ export class AgentRegistry {
     private readonly runtimes: ReadonlyMap<AgentRuntime["kind"], AgentRuntime> = DEFAULT_AGENT_RUNTIMES,
     private readonly modelState?: AgentModelStateBridge,
     private readonly workspaceId?: string,
+    private readonly approvalLog?: BrainEventLog,
   ) {
     this.profilesById = [...profiles];
     for (const profile of profiles) {
@@ -36,6 +38,7 @@ export class AgentRegistry {
       sessionStore: this.sessionStore,
       conversationId: this.conversationId,
       workspaceId: this.workspaceId,
+      approvalLog: this.approvalLog,
       ...(profile.preferredModelId ? { preferredModelId: profile.preferredModelId } : {}),
       ...(profile.preferredMode ? { preferredMode: profile.preferredMode } : {}),
       ...(profile.preferredReasoningValue ? { preferredReasoningValue: profile.preferredReasoningValue } : {}),

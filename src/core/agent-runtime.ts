@@ -1,3 +1,4 @@
+import type { ApprovalFacts } from "./approval-policy.ts";
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 
 import type {
@@ -46,7 +47,7 @@ export type AgentRuntimeRunOptions = {
   prompt: string;
   cwd: string;
   approvalMode?: ApprovalMode;
-  requestPermission?: (request: AgentPermissionRequest) => Promise<PermissionDecision>;
+  requestPermission?: (request: AgentPermissionRequest, facts?: ApprovalFacts) => Promise<PermissionDecision>;
   /**
    * 审批请求的**原始 rawInput**（未清洗）。会话侧据此在重发时按当时的正文
    * 重新判定清洗是否命中原件；它绝不进入任何对外事件。

@@ -12,10 +12,10 @@ import type { RuntimeEvent } from "../shared/types.ts";
  *   - `lastProgressAt` 只由**真实进展**推进：模型输出增量、工具状态/结果变更、
  *     计划变更。重复状态帧、心跳、轮询、空白打印都不续期。
  *   - `activeTools` 是**集合**：并发工具各自 token，完成一个不清空全部。
- *   - 长工具在跑时**不算卡住**，即便长时间没有模型输出。
+ *   - 长工具执行中不算卡住；等待审批时工具可能尚未关闭，仍按无进展判定。
  */
 
-/** 无活动超过该秒数、且没有工具在进行中，才判定 stuck。 */
+/** 无进展阈值；审批等待不享受长工具豁免。 */
 export const STUCK_AFTER_MS = 300_000;
 
 /** 近 1 小时的异常结束记录保留在快照里。 */
@@ -88,7 +88,7 @@ export type NowRow = {
   elapsedSeconds: number | null;
   /** 距最后一次真实进展的秒数。 */
   idleSeconds: number | null;
-  /** 无进展超过 STUCK_AFTER_MS 且无工具在跑。 */
+  /** 无进展超过 STUCK_AFTER_MS，普通长工具除外。 */
   stuck: boolean;
   /** 当前是否有工具在执行（长工具不算卡住）。 */
   toolRunning: boolean;
@@ -504,18 +504,17 @@ function toRow(observation: RunObservation, nowMs: number): NowRow {
     : (observation.startedAt ? Date.parse(observation.startedAt) : NaN);
   const idleSeconds = !observation.unknownSince && Number.isFinite(progressMs) ? Math.max(0, Math.round((nowMs - progressMs) / 1000)) : null;
   const toolRunning = observation.activeTools.length > 0;
-  // 关键判据：**有工具在执行就不算卡住**，即便模型长时间没输出。
+  // A tool start can precede the permission gate; an open token is not proof of execution.
   const toolSeconds = observation.activeTools.reduce((age, tool) => {
     const started = Date.parse(tool.startedAt);
     return Number.isFinite(started) ? Math.max(age, Math.floor((nowMs - started) / 1000)) : age;
   }, 0);
   const queueEnd = observation.startedAt ?? observation.completedAt ?? observation.unknownSince;
   const stuck = observation.lifecycle === "running"
-    && !toolRunning
-    && observation.phase !== "waiting_approval"
+    && (!toolRunning || observation.phase === "waiting_approval")
     && observation.phase !== "waiting_input"
     && idleSeconds !== null
-    && idleSeconds * 1000 > STUCK_AFTER_MS;
+    && nowMs - progressMs > STUCK_AFTER_MS;
   return {
     workspaceId: observation.workspaceId,
     conversationId: observation.conversationId,
@@ -528,7 +527,7 @@ function toRow(observation: RunObservation, nowMs: number): NowRow {
       queuedAt: observation.queuedAt,
       queuedSeconds: Math.max(0, Math.floor(((queueEnd ? Date.parse(queueEnd) : nowMs) - Date.parse(observation.queuedAt)) / 1000)),
     } : {}),
-    ...(toolRunning ? { toolSeconds, longTool: toolSeconds > 600 } : {}),
+    ...(toolRunning ? { toolSeconds, longTool: observation.phase !== "waiting_approval" && toolSeconds > 600 } : {}),
     elapsedSeconds,
     idleSeconds,
     stuck,

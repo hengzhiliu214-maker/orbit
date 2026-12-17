@@ -133,7 +133,12 @@ export type NowHealth = {
   };
 };
 
+type PolicyApproval = {
+  eventId: string; agentId: string; workspaceId: string; occurredAt: string; summary: string; waitMs: number;
+};
+
 export type NowSnapshot = {
+  recentApprovals?: PolicyApproval[];
   generatedAt: string;
   stuckAfterMs: number;
   running: NowRow[];
@@ -330,6 +335,12 @@ export function normalizeNowSnapshot(raw: unknown): NowSnapshot | null {
   const pendingCards = Array.isArray(record.pendingCards)
     ? record.pendingCards.map(normalizePendingCard).filter((card): card is NowPendingCard => card !== null)
     : [];
+  const recentApprovals = Array.isArray(record.recentApprovals)
+    ? record.recentApprovals.filter((item): item is PolicyApproval =>
+        item?.approvedBy === "policy" && item.kind === "permission.approved_by_policy"
+        && [item.eventId, item.agentId, item.workspaceId, item.summary, item.occurredAt].every(asNonEmptyString)
+        && Number.isFinite(item.waitMs) && item.waitMs >= 0).slice(0, 5)
+    : [];
   const health = normalizeHealth(record.health);
   return {
     generatedAt,
@@ -338,6 +349,7 @@ export function normalizeNowSnapshot(raw: unknown): NowSnapshot | null {
     unknown,
     recentAbnormal,
     pendingCards,
+    ...(recentApprovals.length ? { recentApprovals } : {}),
     ...(health ? { health } : {}),
   };
 }
@@ -645,7 +657,7 @@ export function extractTaskSummaryFromMessages(messages: readonly ChatMessage[])
 }
 
 /** 席位名称：只按工作区+席位查找；绝不在缺失时借用其他工作区的同名席位。 */
-export function resolveSeatLabel(row: NowRow, lookup: NowContextLookup): string {
+export function resolveSeatLabel(row: Pick<NowRow, "agentId" | "workspaceId" | "agentLabel">, lookup: NowContextLookup): string {
   if (row.agentLabel) return row.agentLabel;
   if (row.agentId === "supervisor") return "监工";
   const fromWorkspace = row.workspaceId ? lookup.agentsByWorkspace[row.workspaceId]?.[row.agentId] : undefined;

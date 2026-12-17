@@ -16,6 +16,8 @@ import type {
   RuntimeEvent,
 } from "../shared/types.ts";
 import { isAgentRunCancelledError, type AgentRuntime } from "./agent-runtime.ts";
+import { approvalSummary, workspaceScope, type ApprovalFacts } from "./approval-policy.ts";
+import { approvalRef, type BrainEventLog } from "./brain-event-log.ts";
 import { buildPermissionInput } from "./acp-runtime.ts";
 import { redactStringWithFragments } from "./body-redaction.ts";
 import { containsPrivateRoutingContext, sanitizeAgentVisibleReply } from "./agent-prompt.ts";
@@ -256,6 +258,7 @@ export type AgentSessionOptions = {
   /** Workspace scope for events; optional for standalone unit-test callers. */
   workspaceId?: string;
   interactionTimeoutMs?: number;
+  approvalLog?: BrainEventLog;
   preferredModelId?: string;
   preferredReasoningValue?: string;
   preferredMode?: string;
@@ -277,6 +280,7 @@ type ActiveRun = {
 type PendingPermissionState = {
   permission: PendingPermission;
   resolve: (decision: PermissionDecision) => void;
+  reminders: NodeJS.Timeout[];
   timer: NodeJS.Timeout;
 };
 
@@ -969,10 +973,10 @@ export class AgentSession {
           ...(info.messageId ? { messageId: info.messageId } : {}),
         });
       },
-      requestPermission: async (request) => {
+      requestPermission: async (request, facts) => {
         observedEffect = true;
         if (starting) await Promise.resolve(); // synchronous adapter: wait for activeRun
-        return this.requestPermission(runId, request);
+        return this.requestPermission(runId, request, approvalMode === "ask" ? facts : undefined);
       },
       notePermissionRawInput: (requestId, rawInput) => {
         // 只用于重发时的重新判定，不进入任何对外事件。
@@ -1230,7 +1234,7 @@ export class AgentSession {
     });
   }
 
-  private requestPermission(runId: string, request: AgentPermissionRequest): Promise<PermissionDecision> {
+  private requestPermission(runId: string, request: AgentPermissionRequest, facts?: ApprovalFacts): Promise<PermissionDecision> {
     if (!this.canRespond(runId)) {
       return Promise.resolve("reject");
     }
@@ -1263,12 +1267,43 @@ export class AgentSession {
         if (!pending) return;
         this.expirePermission(permission.id, pending);
       }, timeoutMs);
-      this.pendingPermissionStates.set(permission.id, { permission, resolve, timer });
+      const pending: PendingPermissionState = { permission, resolve, timer, reminders: [] };
+      this.pendingPermissionStates.set(permission.id, pending);
       this.publish({
         type: "permission.requested",
         conversationId: this.options.conversationId,
         permission,
       });
+      // Preserve the immediate first publication, including for automatic decisions.
+      if (this.pendingPermissionStates.get(permission.id) !== pending || !this.canRespond(runId)) return;
+      const log = this.options.approvalLog;
+      if (log && this.options.workspaceId) {
+        const audit = {
+          workspaceId: this.options.workspaceId, conversationId: this.options.conversationId,
+          agentId: this.id, runId, source: "runtime" as const, approvalRef: approvalRef(permission.id),
+        };
+        const summary = facts && this.options.runtime.kind === "codebuddy"
+          ? approvalSummary(request, facts, workspaceScope(this.options.cwd)) : undefined;
+        const now = Date.now();
+        if (summary && now < Date.parse(permission.expiresAt) && log.commitApproval({
+          ...audit, kind: "permission.approved_by_policy", approvedBy: "policy", summary,
+          occurredAt: new Date(now).toISOString(), waitMs: Math.max(0, now - createdAt.getTime()),
+        })) {
+          this.processedInteractive.add(permission.id);
+          this.settlePendingPermission(permission.id, pending, "allow", `策略自动批准：${summary}`);
+          this.permissionRawInputs.delete(permission.id);
+          return;
+        }
+        for (const [delay, kind] of [[120_000, "permission.escalated_muse"], [300_000, "permission.escalated_xiaozhi"]] as const) {
+          if (delay >= timeoutMs) continue;
+          pending.reminders.push(setTimeout(() => {
+            if (this.pendingPermissionStates.get(permission.id) !== pending || !this.canRespond(runId)) return;
+            const at = Date.now();
+            if (at >= Date.parse(permission.expiresAt)) return;
+            log.record({ ...audit, kind, occurredAt: new Date(at).toISOString(), waitMs: at - createdAt.getTime() });
+          }, Math.max(0, createdAt.getTime() + delay - Date.now())));
+        }
+      }
       this.publishedInteractive.push({ kind: "permission", payload: permission });
       // 等待态立即可见（交互必需），文本只做兜底清洗。
       this.publish({
@@ -1356,6 +1391,7 @@ export class AgentSession {
   ): void {
     this.pendingPermissionStates.delete(requestId);
     clearTimeout(pending.timer);
+    for (const reminder of pending.reminders) clearTimeout(reminder);
     pending.resolve(decision);
     this.publish({
       type: "permission.resolved",

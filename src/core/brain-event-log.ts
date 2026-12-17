@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync } from "node:fs";
 import { fileVersion } from "./data-safety.ts";
 import { dirname, join } from "node:path";
@@ -9,6 +10,10 @@ import { dirname, join } from "node:path";
  * 不碰既有引擎事件格式，避免影响 run-outcome 的读侧重放。
  */
 
+export function approvalRef(id: string): string {
+  return createHash("sha256").update(id).digest("hex").slice(0, 24);
+}
+
 export type BrainEventKind =
   | "run.started"
   | "run.completed"
@@ -18,6 +23,9 @@ export type BrainEventKind =
   | "run.stalled"
   | "run.recovered"
   | "permission.requested"
+  | "permission.approved_by_policy"
+  | "permission.escalated_muse"
+  | "permission.escalated_xiaozhi"
   /** 终止闸：阶段到线，需要 Muse 裁定。 */
   | "gate.decision_required";
 
@@ -34,6 +42,10 @@ export type BrainEvent = {
   runId: string;
   /** 受控摘要，绝不包含正文。 */
   reasonCode?: string;
+  approvalRef?: string;
+  approvedBy?: "policy";
+  summary?: string;
+  waitMs?: number;
   promptCalls?: 0 | 1;
   bindingChanged?: boolean;
   decisionIndex?: number;
@@ -101,6 +113,7 @@ export function brainEventsPath(baseDir: string): string {
  */
 export class BrainEventLog {
   private sequence = 0;
+  private readonly approvals: BrainEvent[] = [];
   private separateTail = false;
 
   private generation?: string;
@@ -113,6 +126,29 @@ export class BrainEventLog {
 
   constructor(private readonly filePath: string) {
     try { this.load(); } catch { /* read failure: retry before any append */ }
+  }
+
+  recentApprovals(): readonly BrainEvent[] {
+    return this.approvals.slice();
+  }
+
+  // A queue acknowledgement is insufficient for automatic release. Never queue
+  // an uncommitted allow for retry: the user may subsequently refuse it.
+  commitApproval(event: EventInput & {
+    kind: "permission.approved_by_policy"; approvedBy: "policy"; summary: string; waitMs: number;
+  }): boolean {
+    this.flush();
+    if (this.pending.length) return false;
+    try {
+      const saved = this.append(event);
+      this.approvals.unshift(saved);
+      this.approvals.length = Math.min(5, this.approvals.length);
+      return true;
+    } catch {
+      this.loaded = false;
+      this.failures++;
+      return false;
+    }
   }
 
   private load(): void {
@@ -172,7 +208,9 @@ export class BrainEventLog {
     mkdirSync(dirname(this.filePath), { recursive: true });
     const prefix = this.separateTail ? "\n" : "";
     try {
-      appendFileSync(this.filePath, `${prefix}${JSON.stringify(record)}\n`, "utf8");
+      appendFileSync(this.filePath, `${prefix}${JSON.stringify(record)}\n`, {
+        encoding: "utf8", flush: event.kind === "permission.approved_by_policy",
+      });
     } catch (error) {
       this.loaded = false; // a partial write needs a new scan and separator
       throw error;

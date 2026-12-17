@@ -188,7 +188,10 @@ test("42 anonymous tools pair FIFO, respect approval and report only", t => {
   activity(run.id, "tool.failed");
   advance(305);
   assert.equal(observer.snapshot().running[0]?.toolRunning, false);
-  assert.equal(observer.snapshot().running[0]?.stuck, false);
+  assert.equal(observer.snapshot().running[0]?.phase, "waiting_approval");
+  assert.equal(observer.snapshot().running[0]?.stuck, true);
+  door.sample(); door.sample();
+  assert.deepEqual(eventLog.read().events.map(e => e.kind), ["run.long_tool", "run.stalled"]);
   door.observeEvent({ type: "permission.resolved", requestId: "p" });
   assert.equal(observer.snapshot().running[0]?.stuck, true);
 });

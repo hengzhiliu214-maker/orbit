@@ -28,6 +28,7 @@ import {
 } from "../shared/types.ts";
 import { DEFAULT_WORKSPACE_CONFIG, DEFAULT_GLOBAL_CONFIG } from "../shared/types.ts";
 import { createSupervisorProfile, INTERNAL_SUPERVISOR_ID } from "../core/agent-profiles.ts";
+import type { BrainEventLog } from "../core/brain-event-log.ts";
 import type { AgentModelStateBridge } from "../core/agent-session.ts";
 
 const MAX_ROUTE_DEPTH = 10;
@@ -43,6 +44,7 @@ export type ConversationContextOptions = {
   conversationId: string;
   profiles: readonly AgentProfile[];
   eventBus: EventBus;
+  approvalLog?: BrainEventLog;
   sessionStore: SessionStore;
   workspaceStore: WorkspaceStore;
   workspaceConfig?: WorkspaceRuntimeConfig;
@@ -122,7 +124,9 @@ export class ConversationContext {
     });
 
     const activeProfiles = this.buildActiveProfiles(this._profiles);
-    this.agents = new AgentRegistry(activeProfiles, eventBus, sessionStore, conversationId, undefined, options.modelState, workspaceId);
+    this.agents = new AgentRegistry(
+      activeProfiles, eventBus, sessionStore, conversationId, undefined, options.modelState, workspaceId, options.approvalLog,
+    );
     this.agents.startAll();
 
     const agentIds = this.agents.ids();
@@ -227,7 +231,9 @@ export class ConversationContext {
 
     const { workspaceId, conversationId, eventBus, sessionStore } = this.options;
     const activeProfiles = this.buildActiveProfiles(profiles);
-    const newAgents = new AgentRegistry(activeProfiles, eventBus, sessionStore, conversationId, undefined, this.options.modelState, this.options.workspaceId);
+    const newAgents = new AgentRegistry(
+      activeProfiles, eventBus, sessionStore, conversationId, undefined, this.options.modelState, workspaceId, this.options.approvalLog,
+    );
     newAgents.startAll();
 
     this._profiles = profiles.filter((profile) => !profile.internal);

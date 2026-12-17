@@ -360,8 +360,8 @@ export function runAcp(
       options.onOutput?.(text, undefined, { diagnostic: true });
     },
     requestPermission: options.requestPermission
-      ? async (request) => {
-        const decision = await options.requestPermission!(request);
+      ? async (request, facts) => {
+        const decision = await options.requestPermission!(request, facts);
         if (decision === "reject") permissionRejected = true;
         return decision;
       }
@@ -2138,6 +2138,12 @@ export async function resolveAcpPermission(
     if (request.toolCall.rawInput !== undefined) {
       options.notePermissionRawInput?.(request.toolCall.toolCallId, request.toolCall.rawInput);
     }
+    // Keep policy facts separate from the redacted public DTO; never infer from its truncated input.
+    const once = definition.kind === "codebuddy" && options.approvalMode === "ask" && Array.isArray(request.options)
+      ? request.options.filter(option => option.kind === "allow_once") : [];
+    const policyEligible = !!request.toolCall.toolCallId && !request.toolCall.content?.length
+      && once.length === 1 && !!once[0].optionId
+      && request.options.filter(option => option.optionId === once[0].optionId).length === 1;
     const decision = await options.requestPermission({
       id: request.toolCall.toolCallId,
       title: request.toolCall.title || toolName || toolKindLabel(kind),
@@ -2146,7 +2152,7 @@ export async function resolveAcpPermission(
       ...(request.toolCall.locations?.length
         ? { locations: request.toolCall.locations.map((location) => location.path) }
         : {}),
-    });
+    }, policyEligible ? { rawInput: request.toolCall.rawInput, toolName } : undefined);
     return selectAcpPermission(request, decision);
   }
 

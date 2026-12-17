@@ -85,7 +85,7 @@ import { QuotaCache } from "./quota-cache.ts";
 import { isLoopbackHostHeader } from "./request-host.ts";
 import { createBrainDoor, type BrainDoor } from "./brain-door.ts";
 import { ServiceLog } from "./service-log.ts";
-import { BrainEventLog, brainEventsPath } from "../core/brain-event-log.ts";
+import { approvalRef, BrainEventLog, brainEventsPath } from "../core/brain-event-log.ts";
 import { readVersionFacts } from "../core/brain-version.ts";
 import { resolveOrbitDataRoot } from "../core/orbit-data-root.ts";
 import { RunObserver, observerSnapshotPath } from "../core/run-observer.ts";
@@ -490,6 +490,7 @@ function recordBrainEvent(event: RuntimeEvent): void {
       brainEventLog.record({
         ...base, kind: "permission.requested", agentId: event.permission.agentId,
         runId: event.permission.runId,
+        approvalRef: approvalRef(event.permission.id),
         reasonCode: event.permission.kind ?? "permission",
       });
       return;
@@ -667,6 +668,7 @@ function createContext(workspaceId: string, conversationId: string): Conversatio
   const workspaceConfig = workspaceConfigStore.load(workspaceId);
   const conversation = conversationStoreFor(workspaceId).get(workspaceId, conversationId);
   return new ConversationContext({
+    approvalLog: brainEventLog,
     workspaceId,
     conversationId,
     profiles,

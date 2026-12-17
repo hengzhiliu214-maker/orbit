@@ -190,6 +190,23 @@ export function NowPanelContent(props: NowPanelContentProps) {
               )}
             </section>
 
+            {snapshot?.recentApprovals?.length ? (
+              <section className="nowSection" aria-label="策略自动审批">
+                <div className="nowSectionHead">
+                  <strong>策略自动批准</strong>
+                  <span className="nowSectionHint">本次服务启动后最近 {snapshot.recentApprovals.length} 项</span>
+                </div>
+                {snapshot.recentApprovals.map(item => (
+                  <div className="nowCardHead" key={item.eventId}>
+                    <span className="nowSectionHint">{formatClockTime(item.occurredAt)}</span>
+                    <strong className="nowSeatName">{resolveSeatLabel(item, lookup)}</strong>
+                    <span>{item.summary}</span>
+                    <span className="nowSectionHint">等待 {item.waitMs} ms</span>
+                  </div>
+                ))}
+              </section>
+            ) : null}
+
             {unknown.length > 0 ? (
               <section className="nowSection" aria-label="重启待核">
                 <div className="nowSectionHead">
@@ -423,7 +440,7 @@ function NowRunningRowCard(props: {
           {row.stuck ? (
             <span
               className="nowStuckBadge"
-              title={`已超过 ${stuckThresholdText} 无真实进展且无工具执行`}
+              title={`已超过 ${stuckThresholdText} 无真实进展（含等待审批）`}
             >
               卡住
             </span>

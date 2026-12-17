@@ -350,7 +350,7 @@ test("[O4] 并发工具完成一个不清空全部", () => {
   assert.equal(row.stuck, false);
 });
 
-test("[O5] 等待审批期间不判卡住", () => {
+test("[O5] 等待审批超过无进展阈值判卡住", () => {
   let clock = Date.parse("2026-12-14T00:00:00.000Z");
   const observer = new RunObserver(null, () => clock);
   observer.observe({
@@ -362,10 +362,20 @@ test("[O5] 等待审批期间不判卡住", () => {
     type: "permission.requested", workspaceId: WS, conversationId: CONV,
     permission: { id: "p1", kind: "execute", runId: "run-1", agentId: AGENT, conversationId: CONV },
   } as unknown as RuntimeEvent);
-  clock += STUCK_AFTER_MS + 1_000;
+  clock += STUCK_AFTER_MS;
+  assert.equal(observer.snapshot().running[0]!.stuck, false);
+  clock += 1;
   const row = observer.snapshot().running[0]!;
   assert.equal(row.phase, "waiting_approval");
-  assert.equal(row.stuck, false, "等审批不是卡住");
+  assert.equal(row.stuck, true);
+  observer.observe({ type: "run.activity", workspaceId: WS, conversationId: CONV, runId: "run-1", agentId: AGENT,
+    activity: { type: "tool.started", name: "Bash", timestamp: new Date(clock).toISOString() } } as RuntimeEvent);
+  assert.equal(observer.snapshot().running[0]!.stuck, false);
+  clock += 601_000;
+  assert.equal(observer.snapshot().running[0]!.stuck, true, "未关闭工具不豁免审批等待");
+  assert.equal(observer.snapshot().running[0]!.longTool, false);
+  observer.observe({ type: "permission.resolved", workspaceId: WS, conversationId: CONV, requestId: "p1" });
+  assert.equal(observer.snapshot().running[0]!.stuck, false, "恢复普通长工具豁免");
 });
 
 test("[O6] 终态进入 recentAbnormal（失败）", () => {

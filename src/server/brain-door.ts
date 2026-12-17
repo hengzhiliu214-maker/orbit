@@ -184,7 +184,10 @@ export function createBrainDoor(deps: BrainDoorDeps): BrainDoor {
     if (pathname === "/api/brain/now" && req.method === "GET") {
       try {
         const snapshot = deps.observer.snapshot();
-        sendJson(res, 200, { ...snapshot, pendingCards: gateStore.pending().map(describeCard), health: health() });
+        sendJson(res, 200, {
+          ...snapshot, pendingCards: gateStore.pending().map(describeCard), health: health(),
+          recentApprovals: deps.eventLog.recentApprovals(),
+        });
       } catch {
         sendJson(res, 503, { ok: false, reasonCode: "SNAPSHOT_UNAVAILABLE", health: health() });
       }
