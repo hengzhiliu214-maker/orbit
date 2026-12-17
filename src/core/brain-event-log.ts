@@ -140,9 +140,7 @@ export class BrainEventLog {
     this.flush();
     if (this.pending.length) return false;
     try {
-      const saved = this.append(event);
-      this.approvals.unshift(saved);
-      this.approvals.length = Math.min(5, this.approvals.length);
+      this.append(event);
       return true;
     } catch {
       this.loaded = false;
@@ -220,6 +218,12 @@ export class BrainEventLog {
     // A failed post-write stat must not replay an already appended head.
     try { this.generation = fileVersion(this.filePath); }
     catch { this.loaded = false; this.failures++; }
+    // Both synchronous approvals and queued reminders become visible only after append.
+    if (record.kind === "permission.approved_by_policy" || record.kind === "permission.escalated_muse"
+      || record.kind === "permission.escalated_xiaozhi") {
+      this.approvals.unshift(record);
+      if (this.approvals.length > 5) this.approvals.pop();
+    }
     return record;
   }
 

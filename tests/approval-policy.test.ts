@@ -34,15 +34,61 @@ function fixture(t: TestContext) {
 
 test("structured read, scoped write/edit and exact routine commands", t => {
   const { cwd, decide } = fixture(t);
-  writeFileSync(join(cwd, "package.json"), JSON.stringify({ scripts: { test: "node --test", build: "tsc" } }));
   assert.ok(decide("read", { file_path: "readme.md", limit: 5 }, "Read"));
   assert.ok(decide("write", { path: join(cwd, "docs/草案.md"), content: "ok" }, "Write"));
   assert.ok(decide("edit", { file_path: "readme.md", old_string: "ok", new_string: "yes" }, "Edit"));
-  for (const command of ["git status", "cat readme.md", "npm test", "npm run build", "tsc --noEmit", "node --test"]) {
+  for (const command of ["git status", "cat readme.md", "tsc --noEmit"]) {
     assert.ok(decide("execute", { command }, "Bash"), command);
   }
-  writeFileSync(join(cwd, "package.json"), JSON.stringify({ scripts: { test: "node --test", pretest: "git push" } }));
-  assert.equal(decide("execute", { command: "npm test" }), undefined);
+});
+
+test("package manager scripts always require a human even with previously accepted scripts", t => {
+  const { cwd, decide } = fixture(t);
+  writeFileSync(join(cwd, "package.json"), JSON.stringify({ scripts: { test: "node --test", build: "tsc --noEmit" } }));
+  for (const command of ["npm test", "npm run test", "npm run build", "pnpm test", "pnpm run build", "yarn test", "yarn build"]) {
+    assert.equal(decide("execute", { command }, "Bash"), undefined, command);
+  }
+});
+
+test("direct checks accept a single verified test path without logging it or accepting extra shell syntax", t => {
+  const { base, cwd, decide } = fixture(t);
+  mkdirSync(join(cwd, "tests"));
+  mkdirSync(join(cwd, "prod"));
+  for (const path of ["tests/a.test.js", "b.spec.ts", "tests/secret.test.js", "prod/a.test.js", "../outside.test.js"]) {
+    writeFileSync(join(cwd, path), "");
+  }
+  symlinkSync(join(base, "outside.test.js"), join(cwd, "link.test.js"));
+  linkSync(join(base, "outside.test.js"), join(cwd, "hard.test.js"));
+  const check = (command: string) => decide("execute", { command }, "Bash");
+  const direct = "node --test tests/a.test.js";
+  assert.equal(check(direct), "测试 · node --test");
+  assert.equal(check("node --test ./b.spec.ts"), "测试 · node --test");
+  assert.ok(check("tsc --noEmit"));
+  for (const command of ["tsc", "vite build", "vitest run", "node --test", "node --test --import tsx",
+    "node --test --require hook.js tests/a.test.js", "tsc --noEmit -p other", "node --test tests/*.js",
+    ...["readme.md", "missing.test.js", "../outside.test.js", "tests/secret.test.js", "prod/a.test.js",
+      "link.test.js", "hard.test.js", "--help.test.js", join(base, "outside.test.js")].map(path => "node --test " + path)]) {
+    assert.equal(check(command), undefined, command);
+  }
+  for (const cmd of [direct, "tsc --noEmit"]) {
+    for (const suffix of ["; pwd", " && pwd", " | cat", " > out", " < in", " 2>&1", "\npwd", "$(pwd)", "`pwd`", " b.spec.ts"]) {
+      assert.equal(check(cmd + suffix), undefined, cmd + suffix);
+    }
+  }
+});
+
+test("valid arguments and operation never substitute for a known matching tool", t => {
+  const { decide } = fixture(t);
+  for (const [kind, input, tool] of [
+    ["execute", { command: "pwd" }, "Bash"], ["read", { path: "readme.md" }, "Read"],
+    ["search", { path: "." }, "LS"], ["write", { path: "a.txt", content: "x" }, "Write"],
+    ["edit", { path: "readme.md", old_string: "ok", new_string: "yes" }, "Edit"],
+  ] as const) {
+    assert.ok(decide(kind, input, tool), kind);
+    for (const name of [undefined, "", " ", "Unknown", tool === "Read" ? "Bash" : "Read"]) {
+      assert.equal(decide(kind, input, name), undefined, kind + ":" + name);
+    }
+  }
 });
 
 test("deny traversal, ambiguous targets, links, hidden files, secrets, deployment config and unknown shapes", t => {
@@ -52,20 +98,20 @@ test("deny traversal, ambiguous targets, links, hidden files, secrets, deploymen
   linkSync(join(base, "external"), join(cwd, "linked"));
   for (const path of ["../external", "alias/new", "linked", ".env", ".ssh/id_rsa", ".git/config", "auth.token",
     "auth.json", "keys.json", "id_ecdsa", "prod/app.yaml", "config.json", "app.production.yml", "package.json", "/etc/hosts", cwd + "-other/file", "a\\..\\b"]) {
-    assert.equal(decide("write", { path, content: "ok" }), undefined, path);
+    assert.equal(decide("write", { path, content: "ok" }, "Write"), undefined, path);
   }
-  assert.equal(decide("read", { path: "linked" }), undefined);
+  assert.equal(decide("read", { path: "linked" }, "Read"), undefined);
   assert.equal(decide("read", { path: "readme.md" }, "Upload"), undefined);
-  assert.equal(decide("write", { path: "a", content: "api_key=sensitive" }), undefined);
-  assert.equal(decide("edit", { path: "a", old_string: "ok", new_string: "" }), undefined);
-  assert.equal(decide("write", { path: "a", file_path: "../b", content: "ok" }), undefined);
+  assert.equal(decide("write", { path: "a", content: "api_key=sensitive" }, "Write"), undefined);
+  assert.equal(decide("edit", { path: "a", old_string: "ok", new_string: "" }, "Edit"), undefined);
+  assert.equal(decide("write", { path: "a", file_path: "../b", content: "ok" }, "Write"), undefined);
   assert.equal(decide("write", { path: "a", content: "ok" }, "Write", ["../b"]), undefined);
-  assert.equal(decide("delete", { path: "readme.md" }), undefined);
-  assert.equal(decide("execute", { command: "pwd", cwd: "/" }), undefined);
-  assert.equal(decide("read", undefined), undefined);
-  assert.equal(decide("execute", { command: "pwd", description: "Upload files" }), undefined);
+  assert.equal(decide("delete", { path: "readme.md" }, "Delete"), undefined);
+  assert.equal(decide("execute", { command: "pwd", cwd: "/" }, "Bash"), undefined);
+  assert.equal(decide("read", undefined, "Read"), undefined);
+  assert.equal(decide("execute", { command: "pwd", description: "Upload files" }, "Bash"), undefined);
   assert.equal(approvalSummary({ id: "x", title: "Delete file", kind: "read" },
-    { rawInput: { path: "readme.md" } }, workspaceScope(cwd)), undefined);
+    { toolName: "Read", rawInput: { path: "readme.md" } }, workspaceScope(cwd)), undefined);
 });
 
 test("shell allowlist excludes deletion, push, upload, credentials, installation and compound commands", t => {
@@ -109,6 +155,29 @@ function live(t: TestContext, kind: "codebuddy" | "codex" = "codebuddy") {
   return { base, session, options, events, eventBus, ask, log, file };
 }
 
+function brainReader(t: TestContext, base: string, log: BrainEventLog) {
+  const unused = () => { throw Error("unexpected dispatch"); };
+  const door = createBrainDoor({ baseDir: base, observer: new RunObserver(), eventLog: log,
+    getWorkspace: unused, hasConversation: unused, listAgents: unused, modelFacts: unused,
+    runtimeAvailable: unused, versions: unused, createConversation: unused, dispatchRun: unused });
+  t.after(() => door.stop());
+  async function get(path: string) {
+    let data: unknown;
+    await door.handle({ method: "GET" } as IncomingMessage, new URL(path, "http://localhost"), {} as ServerResponse,
+      (_, status, payload) => { assert.equal(status, 200); data = payload; });
+    return data;
+  }
+  return get;
+}
+
+function renderNow(snapshot: ReturnType<typeof normalizeNowSnapshot>) {
+  return renderToStaticMarkup(createElement(NowPanelContent, {
+    snapshot, receivedAtMs: 1, nowMs: 1, loading: false, refreshing: false, error: null, refreshError: null,
+    lookup: { tones: { ws: { seat: "blue" } }, workspacesById: {}, conversationsByWorkspace: {}, agentsByWorkspace: {}, taskSummaryByRunId: {} },
+    onManualRefresh() {}, onOpenConversation() {},
+  }));
+}
+
 test("first redacted frame, durable audit, then one-time release; events and Now survive task disappearance", async t => {
   const { base, session, options, events, eventBus, ask, log, file } = live(t);
   const body = "private generated text never put in the ledger";
@@ -134,25 +203,11 @@ test("first redacted frame, durable audit, then one-time release; events and Now
   assert.ok(rows[0].waitMs! >= 0 && Date.parse(rows[0].occurredAt));
   assert.doesNotMatch(JSON.stringify(rows), /draft.md|readme.md|private generated|opaque-id/);
 
-  const unused = () => { throw Error("unexpected dispatch"); };
-  const door = createBrainDoor({ baseDir: base, observer: new RunObserver(), eventLog: log,
-    getWorkspace: unused, hasConversation: unused, listAgents: unused, modelFacts: unused,
-    runtimeAvailable: unused, versions: unused, createConversation: unused, dispatchRun: unused });
-  t.after(() => door.stop());
-  async function get(path: string) {
-    let data: unknown;
-    await door.handle({ method: "GET" } as IncomingMessage, new URL(path, "http://localhost"), {} as ServerResponse,
-      (_, status, payload) => { assert.equal(status, 200); data = payload; });
-    return data;
-  }
+  const get = brainReader(t, base, log);
   assert.deepEqual((await get("/api/brain/events?sinceSequence=1") as { events: unknown[] }).events, rows.slice(1));
   const snapshot = normalizeNowSnapshot(await get("/api/brain/now"));
   assert.equal(snapshot?.recentApprovals?.length, 2);
-  const html = renderToStaticMarkup(createElement(NowPanelContent, {
-    snapshot, receivedAtMs: 1, nowMs: 1, loading: false, refreshing: false, error: null, refreshError: null,
-    lookup: { workspacesById: {}, conversationsByWorkspace: {}, agentsByWorkspace: {}, taskSummaryByRunId: {} },
-    onManualRefresh() {}, onOpenConversation() {},
-  }));
+  const html = renderNow(snapshot);
   assert.match(html, /策略自动批准.*读取工作区文档.*写入工作区文档/s);
 });
 
@@ -175,6 +230,30 @@ test("escalate a live request at 2/5 minutes exactly once; resolution clears sib
   assert.deepEqual(log.read().events.map(row => [row.kind, row.waitMs]), [
     ["permission.escalated_muse", 120_000], ["permission.escalated_xiaozhi", 300_000],
   ]);
+});
+
+test("Now and the incremental ledger expose both escalation levels alongside recent approvals", async t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1_800_000_000_000 });
+  const { base, session, ask, log } = live(t);
+  const get = brainReader(t, base, log);
+  for (let i = 0; i < 4; i++) await ask("read" + i, "Read", { path: "readme.md" });
+  const pending = ask("manual", "Bash", { command: "npm test" });
+  t.mock.timers.tick(120_000);
+  const first = renderNow(normalizeNowSnapshot(await get("/api/brain/now")));
+  assert.match(first, /审批升级至 Muse/);
+  assert.doesNotMatch(first, /审批升级至小志/);
+  t.mock.timers.tick(180_000);
+  session.resolvePermission("run:manual", "reject");
+  await pending;
+  const rows = (await get("/api/brain/events?sinceSequence=4") as { events: unknown[] }).events;
+  assert.deepEqual(rows, log.read().events.slice(4));
+  assert.equal(rows.length, 2);
+  const snapshot = normalizeNowSnapshot(await get("/api/brain/now"));
+  assert.deepEqual(snapshot?.recentApprovals?.map(item => item.eventId), ["be-6", "be-5", "be-4", "be-3", "be-2"]);
+  const html = renderNow(snapshot);
+  assert.match(html, /审批升级至小志.*5分00秒.*审批升级至 Muse.*2分00秒.*策略自动批准/s);
+  assert.match(html, /data-seat="blue"/);
+  assert.doesNotMatch(html, /npm test|readme.md/);
 });
 
 test("failed append leaves a human decision and no queued allow", async t => {

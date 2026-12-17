@@ -133,12 +133,15 @@ export type NowHealth = {
   };
 };
 
-type PolicyApproval = {
-  eventId: string; agentId: string; workspaceId: string; occurredAt: string; summary: string; waitMs: number;
-};
+type ApprovalEvent = {
+  eventId: string; agentId: string; workspaceId: string; occurredAt: string; waitMs: number;
+} & (
+  | { kind: "permission.approved_by_policy"; approvedBy: "policy"; summary: string }
+  | { kind: "permission.escalated_muse" | "permission.escalated_xiaozhi" }
+);
 
 export type NowSnapshot = {
-  recentApprovals?: PolicyApproval[];
+  recentApprovals?: ApprovalEvent[];
   generatedAt: string;
   stuckAfterMs: number;
   running: NowRow[];
@@ -152,6 +155,7 @@ export type NowSnapshot = {
 };
 
 export type NowContextLookup = {
+  tones?: Record<string, Record<string, string>>;
   workspacesById: Record<string, string>;
   conversationsByWorkspace: Record<string, Record<string, string>>;
   agentsByWorkspace: Record<string, Record<string, string>>;
@@ -336,9 +340,10 @@ export function normalizeNowSnapshot(raw: unknown): NowSnapshot | null {
     ? record.pendingCards.map(normalizePendingCard).filter((card): card is NowPendingCard => card !== null)
     : [];
   const recentApprovals = Array.isArray(record.recentApprovals)
-    ? record.recentApprovals.filter((item): item is PolicyApproval =>
-        item?.approvedBy === "policy" && item.kind === "permission.approved_by_policy"
-        && [item.eventId, item.agentId, item.workspaceId, item.summary, item.occurredAt].every(asNonEmptyString)
+    ? record.recentApprovals.filter((item): item is ApprovalEvent =>
+        ((item?.kind === "permission.approved_by_policy" && item.approvedBy === "policy" && !!asNonEmptyString(item.summary))
+          || item?.kind === "permission.escalated_muse" || item?.kind === "permission.escalated_xiaozhi")
+        && [item.eventId, item.agentId, item.workspaceId, item.occurredAt].every(asNonEmptyString)
         && Number.isFinite(item.waitMs) && item.waitMs >= 0).slice(0, 5)
     : [];
   const health = normalizeHealth(record.health);

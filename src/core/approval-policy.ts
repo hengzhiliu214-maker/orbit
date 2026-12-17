@@ -1,4 +1,4 @@
-import { lstatSync, readFileSync, realpathSync } from "node:fs";
+import { lstatSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { AgentPermissionRequest } from "../shared/types.ts";
@@ -7,14 +7,11 @@ import type { AgentPermissionRequest } from "../shared/types.ts";
 export type ApprovalFacts = { rawInput: unknown; toolName?: string };
 type Scope = {
   accepts: (path: string, operation: "read" | "write" | "list") => boolean;
-  routineScript: (name: "build" | "test") => boolean;
 };
 
 const credential = /password|passwd|credential|secret|token|api[_-]?key|private[_ -]?key|authorization|bearer\s|id_(rsa|ed25519|dsa|ecdsa)|keychain|(?:^|[./_-])(?:auth|keys?|cert|env|cookie[s]?|oauth|vault|netrc|kubeconfig)(?:[./_-]|$)|\.pem\b|\.p12\b|\.key\b|\.jks\b|sk-[\w-]{12}|gh[pousr]_|AKIA[A-Z0-9]{16}|密码|密钥|凭据/i;
 const conflictingAction = /\b(?:rm|unlink|remove|delete|upload|curl|wget|install|push|deploy|sudo|publish)\b|https?:\/\/|删除|移除|上传|推送|部署|安装/i;
 const protectedPath = /(?:^|\/)(?:\.|Library(?:\/|$)|node_modules(?:\/|$)|(?:prod(?:uction)?|deploy|config|settings|infra|terraform|nginx|kubeconfig|dockerfile|compose|launchagents|launchdaemons|package(?:-lock)?\.json|makefile|scripts|hooks)(?:[._/-]|$))|[._-](?:prod(?:uction)?|config)(?:[._/-]|$)/i;
-const directTests = new Set(["node --test", "node --test --import tsx", "vitest run"]);
-const directBuild = new Set(["tsc --noEmit", "tsc", "vite build"]);
 
 /** Only the server-selected cwd grants authority. Reject aliases, even for new files. */
 export function workspaceScope(cwd: string): Scope {
@@ -49,19 +46,7 @@ export function workspaceScope(cwd: string): Scope {
       return false;
     }
   };
-  return {
-    accepts,
-    routineScript(name) {
-      try {
-        if (!accepts("package.json", "read") || lstatSync(join(cwd, ".npmrc"), { throwIfNoEntry: false })) return false;
-        const { scripts } = JSON.parse(readFileSync(join(cwd, "package.json"), "utf8"));
-        return !!scripts && !scripts["pre" + name] && !scripts["post" + name]
-          && (name === "test" ? directTests : directBuild).has(scripts[name]);
-      } catch {
-        return false;
-      }
-    },
-  };
+  return { accepts };
 }
 
 function commandSummary(command: string, scope: Scope): string | undefined {
@@ -71,10 +56,10 @@ function commandSummary(command: string, scope: Scope): string | undefined {
   }
   const file = /^(cat|head|tail|ls) ([a-zA-Z0-9_./][a-zA-Z0-9_./-]*)$/.exec(command);
   if (file && scope.accepts(file[2], file[1] === "ls" ? "list" : "read")) return "查看 · " + file[1];
-  if (directTests.has(command) || (["npm test", "npm run test"].includes(command) && scope.routineScript("test"))) {
-    return "测试 · " + command;
-  }
-  if (directBuild.has(command) || (command === "npm run build" && scope.routineScript("build"))) return "构建 · " + command;
+  // No package scripts, discovery, loaders, globs or extra argv. Never log the path.
+  if (command === "tsc --noEmit") return "类型检查 · tsc --noEmit";
+  const test = /^node --test (?:\.\/)?((?:[a-zA-Z0-9_][a-zA-Z0-9_.-]*\/)*[a-zA-Z0-9_][a-zA-Z0-9_.-]*\.(?:test|spec)\.[cm]?[jt]s)$/.exec(command);
+  if (test && !protectedPath.test(test[1]) && scope.accepts(test[1], "read")) return "测试 · node --test";
 }
 
 /** Pure given the scope predicates. Undefined always means ask a person. */
@@ -83,8 +68,9 @@ export function approvalSummary(request: AgentPermissionRequest, facts: Approval
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return;
   const input = raw as Record<string, unknown>;
   const only = (...keys: string[]) => Object.keys(input).every(key => keys.includes(key));
-  const tool = facts.toolName?.toLowerCase();
-  const known = (...names: string[]) => tool === undefined || names.includes(tool);
+  if (typeof facts.toolName !== "string" || !facts.toolName) return;
+  const tool = facts.toolName.toLowerCase();
+  const known = (...names: string[]) => names.includes(tool);
   // Labels may veto an inconsistent request, never grant authority.
   if (credential.test(request.title) || conflictingAction.test(request.title)
     || Object.values(input).some(value => typeof value === "string" && credential.test(value))) return;

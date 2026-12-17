@@ -191,17 +191,20 @@ export function NowPanelContent(props: NowPanelContentProps) {
             </section>
 
             {snapshot?.recentApprovals?.length ? (
-              <section className="nowSection" aria-label="策略自动审批">
+              <section className="nowSection" aria-label="最近审批记录">
                 <div className="nowSectionHead">
-                  <strong>策略自动批准</strong>
+                  <strong>最近审批记录</strong>
                   <span className="nowSectionHint">本次服务启动后最近 {snapshot.recentApprovals.length} 项</span>
                 </div>
                 {snapshot.recentApprovals.map(item => (
                   <div className="nowCardHead" key={item.eventId}>
                     <span className="nowSectionHint">{formatClockTime(item.occurredAt)}</span>
-                    <strong className="nowSeatName">{resolveSeatLabel(item, lookup)}</strong>
-                    <span>{item.summary}</span>
-                    <span className="nowSectionHint">等待 {item.waitMs} ms</span>
+                    <strong className="nowSeatName" data-seat={lookup.tones?.[item.workspaceId]?.[item.agentId]}>
+                      {resolveSeatLabel(item, lookup)}
+                    </strong>
+                    <span>{item.kind === "permission.approved_by_policy" ? "策略自动批准 · " + item.summary
+                      : item.kind === "permission.escalated_muse" ? "审批升级至 Muse" : "审批升级至小志"}</span>
+                    <span className="nowSectionHint">等待 {item.waitMs < 1000 ? item.waitMs + " ms" : formatNowDuration(item.waitMs / 1000)}</span>
                   </div>
                 ))}
               </section>
